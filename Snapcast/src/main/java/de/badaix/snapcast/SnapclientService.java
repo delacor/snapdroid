@@ -32,11 +32,16 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.res.Configuration;
 import android.media.AudioManager;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
+import android.net.NetworkRequest;
 import android.net.wifi.WifiManager;
 import android.os.Binder;
 import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
+import android.os.Looper;
 import android.os.PowerManager;
 import android.util.Log;
 
@@ -74,12 +79,15 @@ public class SnapclientService extends Service {
     private WifiManager.WifiLock wifiWakeLock = null;
     private final Thread reader = null;
     private boolean running = false;
+    private boolean userWantsRunning = false;
     private SnapclientListener listener = null;
     private boolean logReceived;
     private final Handler restartHandler = new Handler();
     private Runnable restartRunnable = null;
     private String host = null;
     private int port = 0;
+    private ConnectivityManager connectivityManager = null;
+    private ConnectivityManager.NetworkCallback networkCallback = null;
 
     public boolean isRunning() {
         return running;
@@ -271,12 +279,90 @@ public class SnapclientService extends Service {
     }
 
 
+    private void suspend() {
+        Log.d(TAG, "suspend: network lost, releasing locks");
+        if (restartRunnable != null) {
+            restartHandler.removeCallbacks(restartRunnable);
+            restartRunnable = null;
+        }
+        stopProcess();
+        if ((wakeLock != null) && wakeLock.isHeld())
+            wakeLock.release();
+        if ((wifiWakeLock != null) && wifiWakeLock.isHeld())
+            wifiWakeLock.release();
+        android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_DEFAULT);
+        running = false;
+        if (listener != null)
+            listener.onPlayerStop(this);
+    }
+
+    private void resume() {
+        if (!userWantsRunning || running)
+            return;
+        Log.d(TAG, "resume: network back, restarting process");
+        try {
+            android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_AUDIO);
+            PowerManager powerManager = (PowerManager) getSystemService(POWER_SERVICE);
+            UiModeManager uiModeManager = (UiModeManager) getSystemService(UI_MODE_SERVICE);
+            if (uiModeManager.getCurrentModeType() == Configuration.UI_MODE_TYPE_TELEVISION) {
+                wakeLock = powerManager.newWakeLock(FULL_WAKE_LOCK, "snapcast:SnapcastFullWakeLock");
+            } else {
+                wakeLock = powerManager.newWakeLock(PARTIAL_WAKE_LOCK, "snapcast:SnapcastPartialWakeLock");
+            }
+            wakeLock.acquire();
+            WifiManager wm = (WifiManager) getApplicationContext().getSystemService(WIFI_SERVICE);
+            wifiWakeLock = wm.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "snapcast:SnapcastWifiWakeLock");
+            wifiWakeLock.acquire();
+            startProcess();
+        } catch (Exception e) {
+            e.printStackTrace();
+            if (listener != null)
+                listener.onError(this, e.getMessage(), e);
+        }
+    }
+
+    private void registerNetworkCallback() {
+        connectivityManager = (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
+        networkCallback = new ConnectivityManager.NetworkCallback() {
+            private final Handler handler = new Handler(Looper.getMainLooper());
+
+            @Override
+            public void onAvailable(Network network) {
+                handler.post(() -> resume());
+            }
+
+            @Override
+            public void onLost(Network network) {
+                handler.post(() -> {
+                    if (userWantsRunning)
+                        suspend();
+                });
+            }
+        };
+        NetworkRequest request = new NetworkRequest.Builder()
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                .build();
+        connectivityManager.registerNetworkCallback(request, networkCallback);
+    }
+
+    private void unregisterNetworkCallback() {
+        if (connectivityManager != null && networkCallback != null) {
+            try {
+                connectivityManager.unregisterNetworkCallback(networkCallback);
+            } catch (Exception e) {
+                e.printStackTrace();
+            }
+            networkCallback = null;
+        }
+    }
+
     private void start(String host, int port) {
         Log.d(TAG, "start host: " + host + ", port: " + port);
         try {
             //https://code.google.com/p/android/issues/detail?id=22763
             if (running)
                 return;
+            userWantsRunning = true;
             android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_AUDIO);
 
             PowerManager powerManager = (PowerManager) getSystemService(POWER_SERVICE);
@@ -297,6 +383,7 @@ public class SnapclientService extends Service {
             wifiWakeLock.acquire();
             this.host = host;
             this.port = port;
+            registerNetworkCallback();
             startProcess();
         } catch (Exception e) {
             e.printStackTrace();
@@ -366,6 +453,8 @@ public class SnapclientService extends Service {
 
     private void stop() {
         Log.d(TAG, "stop");
+        userWantsRunning = false;
+        unregisterNetworkCallback();
         try {
             stopProcess();
             if ((wakeLock != null) && wakeLock.isHeld())
