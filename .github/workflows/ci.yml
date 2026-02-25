@@ -23,9 +23,14 @@ jobs:
         wget https://github.com/badaix/snapcast-deps/releases/download/v0.29.0/soxr-0.1.3.aar -P $LIBS_DIR
         wget https://github.com/badaix/snapcast-deps/releases/download/v0.29.0/tremor-1.0.1.aar -P $LIBS_DIR
         wget https://github.com/badaix/snapcast-deps/releases/download/v0.29.0/vorbis-1.3.7.aar -P $LIBS_DIR
+        OPENSSL_TAG=$(curl -fsSL https://api.github.com/repos/delacor/snapcast/releases \
+          | jq -r '[.[] | select(.tag_name | startswith("openssl-v"))][0].tag_name')
+        OPENSSL_VERSION="${OPENSSL_TAG#openssl-v}"
+        wget "https://github.com/delacor/snapcast/releases/download/${OPENSSL_TAG}/openssl-${OPENSSL_VERSION}.aar" -P "$LIBS_DIR"
+        echo "OPENSSL_VERSION=${OPENSSL_VERSION}" >> $GITHUB_ENV
 
     - name: Build the app
-      run: JAVA_HOME=$JAVA_HOME_17_X64 ./gradlew build
+      run: JAVA_HOME=$JAVA_HOME_17_X64 ./gradlew build -PopsslVersion=$OPENSSL_VERSION
 
     - name: rename apk
       run: mv /home/runner/work/snapdroid/snapdroid/Snapcast/build/outputs/apk/release/Snapcast-release-unsigned.apk /home/runner/work/snapdroid/snapdroid/Snapcast/build/outputs/apk/release/Snapcast.apk 
