@@ -88,6 +88,7 @@ public class SnapclientService extends Service {
     private int port = 0;
     private ConnectivityManager connectivityManager = null;
     private ConnectivityManager.NetworkCallback networkCallback = null;
+    private boolean networkCallbackRegistered = false;
 
     public boolean isRunning() {
         return running;
@@ -278,7 +279,6 @@ public class SnapclientService extends Service {
         reader.start();
     }
 
-
     private void suspend() {
         Log.d(TAG, "suspend: network lost, releasing locks");
         if (restartRunnable != null) {
@@ -339,19 +339,26 @@ public class SnapclientService extends Service {
                 });
             }
         };
-        NetworkRequest request = new NetworkRequest.Builder()
-                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-                .build();
-        connectivityManager.registerNetworkCallback(request, networkCallback);
+        try {
+            NetworkRequest request = new NetworkRequest.Builder()
+                    .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                    .build();
+            connectivityManager.registerNetworkCallback(request, networkCallback);
+            networkCallbackRegistered = true;
+        } catch (Exception e) {
+            Log.w(TAG, "Failed to register network callback: " + e.getMessage());
+            networkCallbackRegistered = false;
+        }
     }
 
     private void unregisterNetworkCallback() {
-        if (connectivityManager != null && networkCallback != null) {
+        if (networkCallbackRegistered && connectivityManager != null && networkCallback != null) {
             try {
                 connectivityManager.unregisterNetworkCallback(networkCallback);
             } catch (Exception e) {
-                e.printStackTrace();
+                Log.w(TAG, "Failed to unregister network callback: " + e.getMessage());
             }
+            networkCallbackRegistered = false;
             networkCallback = null;
         }
     }
@@ -492,7 +499,3 @@ public class SnapclientService extends Service {
     }
 
 }
-
-
-
-
